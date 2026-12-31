@@ -1,0 +1,75 @@
+name: build-weekly
+
+on:
+  schedule:
+    # Weekly rebuild, Monday 03:05 UTC, to track the latest nginx packages.
+    - cron: "0 3 * * 1"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Gitea's built-in token gives the runner permission to push to the Gitea
+# container registry.
+permissions:
+  contents: read
+  packages: write
+
+# Set these as repository (or org) variables in Gitea:
+# Settings -> Actions -> Variables
+env:
+  # Registry host, e.g. gitea.example.com
+  REGISTRY: ${{ vars.REGISTRY }}
+  # Full image name: <forge-host>/<owner>/<repo>
+  IMAGE_NAME: ${{ vars.IMAGE_NAME }}
+
+jobs:
+  build:
+    runs-on:
+      - ubuntu
+      - amd64
+    # JS actions (checkout, docker/*) need node; this image ships node + docker CLI.
+    container:
+      image: zot.h.nicj.net/catthehacker/ubuntu:act-latest
+    steps:
+      - name: Verify required environment variables
+        run: |
+          : "${IMAGE_NAME:?Error: IMAGE_NAME is not set}"
+          : "${REGISTRY:?Error: REGISTRY is not set}"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to Gitea registry
+        uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          # PAT with write:package scope. The built-in Actions token often
+          # can't push to the container registry.
+          username: ${{ vars.REGISTRY_USERNAME }}
+          password: ${{ secrets.REGISTRY_TOKEN }}
+
+      - name: Extract metadata (tags, labels)
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE_NAME }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=schedule,pattern=weekly-{{date 'YYYYww'}}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          # Fresh base-image + apk resolve each run so the weekly build
+          # actually picks up the latest nginx packages.
+          pull: true
+          no-cache: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
